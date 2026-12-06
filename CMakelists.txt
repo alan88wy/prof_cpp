@@ -1,0 +1,67 @@
+cmake_minimum_required(VERSION 3.25)
+project(CppSystemsLab VERSION 0.1.0 LANGUAGES CXX)
+
+# Enforce C++23 standard strictly without compiler-specific extensions
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Export compile_commands.json for IDE/clangd autocomplete and static analysis
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# --- Project Toggles ---
+option(ENABLE_SANITIZERS "Enable ASan and UBSan in Debug builds" ON)
+option(ENGINE_EMBEDDED_MODE "Disable exceptions and RTTI" ON)
+
+add_executable(systems_lab src/main.cpp)
+
+# --- Compiler-Specific Flags ---
+if(MSVC)
+    target_compile_options(systems_lab PRIVATE
+        /W4                 # High warning level
+        /WX                 # Treat warnings as errors
+        /permissive-        # Strict standard conformance
+        /Zc:__cplusplus     # Report accurate __cplusplus macro
+    )
+
+    if(ENGINE_EMBEDDED_MODE)
+        # Strip CMake's default /EHsc flag to prevent D9025 override warnings
+        string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+        target_compile_options(systems_lab PRIVATE /EHs-c- /GR-)
+        target_compile_definitions(systems_lab PRIVATE _HAS_EXCEPTIONS=0)
+    endif()
+
+    if(ENABLE_SANITIZERS)
+        target_compile_options(systems_lab PRIVATE $<$<CONFIG:Debug>:/fsanitize=address>)
+        # Disable incremental linking in Debug to silence LNK4300 with ASan
+        target_link_options(systems_lab PRIVATE $<$<CONFIG:Debug>:/INCREMENTAL:NO>)
+
+        get_filename_component(MSVC_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        add_custom_command(TARGET systems_lab POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${MSVC_BIN_DIR}/clang_rt.asan_dynamic-x86_64.dll"
+                "$<TARGET_FILE_DIR:systems_lab>"
+            COMMENT "Copying MSVC ASan runtime DLL to output directory"
+        )
+    endif()
+
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(systems_lab PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+        -Wshadow            # Warn on variable shadowing
+        -Wconversion        # Warn on implicit type conversions (critical for embedded)
+        -Wsign-conversion
+    )
+
+    if(ENGINE_EMBEDDED_MODE)
+        target_compile_options(systems_lab PRIVATE -fno-exceptions -fno-rtti)
+    endif()
+
+    if(ENABLE_SANITIZERS AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+        target_compile_options(systems_lab PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(systems_lab PRIVATE -fsanitize=address,undefined)
+    endif()
+endif()
